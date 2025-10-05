@@ -1,25 +1,465 @@
-import logo from './logo.svg';
-import './App.css';
+import React, { useState, useEffect } from 'react';
+import { Check, Circle, Loader2, Play, Upload } from 'lucide-react';
 
-function App() {
+export default function TestbedOrchestrator() {
+  const [testbedFile, setTestbedFile] = useState(null);
+  const [uploadedFilename, setUploadedFilename] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [isOrchestrating, setIsOrchestrating] = useState(false);
+  const [error, setError] = useState('');
+  const [steps, setSteps] = useState([
+    { id: 1, name: 'Load testbed', completed: false, inProgress: false },
+    { id: 2, name: 'Server interfaces', completed: false, inProgress: false },
+    { id: 3, name: 'Router Configuration', completed: false, inProgress: false },
+    { id: 4, name: 'FTD Initial setup', completed: false, inProgress: false }
+  ]);
+
+  const [apiBaseUrl, setApiBaseUrl] = useState('http://localhost:5000/api');
+  const [backendConnected, setBackendConnected] = useState(false);
+  const [showSettings, setShowSettings] = useState(true);
+
+  // Check backend connection on mount and when URL changes
+  useEffect(() => {
+    const checkBackend = async () => {
+      try {
+        const response = await fetch(`${apiBaseUrl}/health`);
+        if (response.ok) {
+          setBackendConnected(true);
+          setError('');
+        }
+      } catch (err) {
+        setBackendConnected(false);
+        setError('Cannot connect to backend. Make sure Flask server is running and IP is correct.');
+      }
+    };
+    checkBackend();
+  }, [apiBaseUrl]);
+
+  // Poll for status updates when orchestrating
+  useEffect(() => {
+    if (!isOrchestrating) return;
+
+    const pollInterval = setInterval(async () => {
+      try {
+        const response = await fetch(`${apiBaseUrl}/status`);
+        if (!response.ok) throw new Error('Failed to fetch status');
+
+        const data = await response.json();
+
+        // Update steps based on backend status
+        setSteps(prevSteps =>
+          prevSteps.map(step => {
+            const backendStep = data.steps.find(s => s.id === step.id);
+            return backendStep ? {
+              ...step,
+              completed: backendStep.completed || false,
+              inProgress: backendStep.inProgress || false
+            } : step;
+          })
+        );
+
+        // Check if all steps are complete
+        const allComplete = data.steps.every(step => step.completed);
+        if (allComplete) {
+          setIsOrchestrating(false);
+          clearInterval(pollInterval);
+        }
+      } catch (err) {
+        console.error('Failed to fetch status:', err);
+      }
+    }, 2000);
+
+    return () => clearInterval(pollInterval);
+  }, [isOrchestrating, apiBaseUrl]);
+
+  const processFile = async (file) => {
+    if (!file.name.endsWith('.yaml') && !file.name.endsWith('.yml')) {
+      setError('Please upload a YAML file (.yaml or .yml)');
+      return;
+    }
+
+    setError('');
+    setTestbedFile(file);
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      const response = await fetch(`${apiBaseUrl}/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || 'Upload failed');
+      }
+
+      const data = await response.json();
+      setUploadedFilename(data.filename);
+
+      // Reset all steps when loading a new testbed
+      setSteps(steps.map(step => ({ ...step, completed: false, inProgress: false })));
+    } catch (err) {
+      setError(err.message);
+      setTestbedFile(null);
+    }
+  };
+
+  const handleFileUpload = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    await processFile(file);
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isOrchestrating) {
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+
+    if (isOrchestrating) return;
+
+    const file = e.dataTransfer.files[0];
+    if (file) {
+      await processFile(file);
+    }
+  };
+
+  const handleOrchestrate = async () => {
+    if (!uploadedFilename) {
+      setError('Please upload a testbed YAML file first');
+      return;
+    }
+
+    setError('');
+    setIsOrchestrating(true);
+
+    try {
+      const response = await fetch(`${apiBaseUrl}/orchestrate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          testbed_file: uploadedFilename
+        }),
+      });
+
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || 'Orchestration failed to start');
+      }
+
+      const data = await response.json();
+      console.log('Orchestration started:', data);
+    } catch (err) {
+      setError(err.message);
+      setIsOrchestrating(false);
+    }
+  };
+
   return (
-    <div className="App">
-      <header className="App-header">
-        <img src={logo} className="App-logo" alt="logo" />
-        <p>
-          Edit <code>src/App.js</code> and save to reload.
-        </p>
-        <a
-          className="App-link"
-          href="https://reactjs.org"
-          target="_blank"
-          rel="noopener noreferrer"
+    <div style={{
+      minHeight: '100vh',
+      background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+      padding: '40px 20px',
+      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+    }}>
+      <div style={{
+        maxWidth: '600px',
+        margin: '0 auto',
+        background: 'white',
+        borderRadius: '12px',
+        boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
+        padding: '40px',
+      }}>
+        <h1 style={{
+          fontSize: '28px',
+          fontWeight: '700',
+          marginBottom: '10px',
+          color: '#1a202c',
+          textAlign: 'center'
+        }}>
+          Testbed Orchestration
+        </h1>
+
+        <div style={{ textAlign: 'center', marginBottom: '20px' }}>
+          <button
+            onClick={() => setShowSettings(!showSettings)}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: '#667eea',
+              cursor: 'pointer',
+              fontSize: '14px',
+              textDecoration: 'underline'
+            }}
+          >
+            {showSettings ? '✕ Hide' : '⚙️ Configure Backend URL'}
+          </button>
+        </div>
+
+        {showSettings && (
+          <div style={{
+            background: '#f7fafc',
+            padding: '16px',
+            borderRadius: '8px',
+            marginBottom: '20px'
+          }}>
+            <label style={{
+              display: 'block',
+              fontSize: '14px',
+              fontWeight: '600',
+              marginBottom: '8px',
+              color: '#4a5568'
+            }}>
+              Backend API URL
+            </label>
+            <input
+              type="text"
+              value={apiBaseUrl}
+              onChange={(e) => setApiBaseUrl(e.target.value)}
+              placeholder="http://192.168.1.100:5000/api"
+              style={{
+                width: '100%',
+                padding: '10px',
+                border: '2px solid #e2e8f0',
+                borderRadius: '6px',
+                fontSize: '14px',
+                fontFamily: 'monospace'
+              }}
+            />
+            <div style={{
+              fontSize: '12px',
+              color: '#718096',
+              marginTop: '8px'
+            }}>
+              Enter your VM's IP address (e.g., http://192.168.1.100:5000/api)
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div style={{
+            background: '#fed7d7',
+            color: '#c53030',
+            padding: '12px 16px',
+            borderRadius: '8px',
+            marginBottom: '20px',
+            fontSize: '14px'
+          }}>
+            {error}
+          </div>
+        )}
+
+        {!backendConnected && (
+          <div style={{
+            background: '#fef3c7',
+            color: '#92400e',
+            padding: '12px 16px',
+            borderRadius: '8px',
+            marginBottom: '20px',
+            fontSize: '14px',
+            border: '1px solid #fbbf24'
+          }}>
+            ⚠️ Backend not connected. Please start Flask server: <code>python api_server.py</code>
+          </div>
+        )}
+
+        <div style={{ marginBottom: '30px' }}>
+          <label style={{
+            display: 'block',
+            fontSize: '14px',
+            fontWeight: '600',
+            marginBottom: '8px',
+            color: '#4a5568'
+          }}>
+            Upload Testbed YAML
+          </label>
+          <div
+            style={{
+              border: isDragging ? '2px dashed #667eea' : '2px dashed #e2e8f0',
+              borderRadius: '8px',
+              padding: '24px',
+              textAlign: 'center',
+              background: testbedFile ? '#f0fff4' : isDragging ? '#eef2ff' : '#f7fafc',
+              transition: 'all 0.3s'
+            }}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+          >
+            <input
+              type="file"
+              accept=".yaml,.yml"
+              onChange={handleFileUpload}
+              disabled={isOrchestrating}
+              style={{ display: 'none' }}
+              id="file-upload"
+            />
+            <label
+              htmlFor="file-upload"
+              style={{
+                cursor: isOrchestrating ? 'not-allowed' : 'pointer',
+                display: 'inline-block'
+              }}
+            >
+              <div style={{
+                padding: '12px 24px',
+                background: isOrchestrating ? '#cbd5e0' : '#667eea',
+                color: 'white',
+                borderRadius: '8px',
+                fontSize: '16px',
+                fontWeight: '600',
+                display: 'inline-block',
+                transition: 'background 0.2s',
+                marginBottom: '8px'
+              }}
+              onMouseEnter={(e) => {
+                if (!isOrchestrating) e.target.style.background = '#5568d3';
+              }}
+              onMouseLeave={(e) => {
+                if (!isOrchestrating) e.target.style.background = '#667eea';
+              }}
+              >
+                <Upload size={16} style={{ display: 'inline', marginRight: '8px', verticalAlign: 'middle' }} />
+                Choose YAML File
+              </div>
+              <div style={{
+                fontSize: '14px',
+                color: '#718096',
+                marginTop: '8px'
+              }}>
+                or drag and drop here
+              </div>
+            </label>
+            {testbedFile && (
+              <div style={{
+                marginTop: '16px',
+                fontSize: '14px',
+                color: '#2d3748'
+              }}>
+                <div style={{ fontWeight: '600', marginBottom: '4px' }}>
+                  ✓ File uploaded: {testbedFile.name}
+                </div>
+                <div style={{ color: '#718096', fontSize: '12px' }}>
+                  {(testbedFile.size / 1024).toFixed(2)} KB
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div style={{
+          background: '#f7fafc',
+          borderRadius: '8px',
+          padding: '24px',
+          marginBottom: '30px'
+        }}>
+          <h2 style={{
+            fontSize: '18px',
+            fontWeight: '600',
+            marginBottom: '20px',
+            color: '#2d3748'
+          }}>
+            Orchestration Steps
+          </h2>
+
+          {steps.map((step) => (
+            <div key={step.id} style={{ marginBottom: '16px' }}>
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '12px'
+              }}>
+                <div style={{
+                  width: '32px',
+                  height: '32px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: '50%',
+                  background: step.completed ? '#48bb78' : step.inProgress ? '#667eea' : '#e2e8f0',
+                  transition: 'all 0.3s'
+                }}>
+                  {step.completed ? (
+                    <Check size={20} color="white" />
+                  ) : step.inProgress ? (
+                    <Loader2 size={20} color="white" style={{
+                      animation: 'spin 1s linear infinite'
+                    }} />
+                  ) : (
+                    <Circle size={20} color="#a0aec0" />
+                  )}
+                </div>
+                <span style={{
+                  fontSize: '16px',
+                  color: step.completed || step.inProgress ? '#1a202c' : '#718096',
+                  fontWeight: step.inProgress ? '600' : '400',
+                  transition: 'all 0.3s'
+                }}>
+                  {step.name}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <button
+          onClick={handleOrchestrate}
+          disabled={!testbedFile || isOrchestrating}
+          style={{
+            width: '100%',
+            padding: '16px',
+            background: (!testbedFile || isOrchestrating) ? '#cbd5e0' : '#667eea',
+            color: 'white',
+            border: 'none',
+            borderRadius: '8px',
+            fontSize: '18px',
+            fontWeight: '700',
+            cursor: (!testbedFile || isOrchestrating) ? 'not-allowed' : 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '10px',
+            transition: 'background 0.2s'
+          }}
+          onMouseEnter={(e) => {
+            if (testbedFile && !isOrchestrating) {
+              e.target.style.background = '#5568d3';
+            }
+          }}
+          onMouseLeave={(e) => {
+            if (testbedFile && !isOrchestrating) {
+              e.target.style.background = '#667eea';
+            }
+          }}
         >
-          Learn React
-        </a>
-      </header>
+          <Play size={20} />
+          {isOrchestrating ? 'Orchestrating...' : 'Orchestrate'}
+        </button>
+
+        <style>{`
+          @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+          }
+        `}</style>
+      </div>
     </div>
   );
 }
-
-export default App;
