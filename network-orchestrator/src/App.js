@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Check, Circle, Loader2, Play, Upload } from 'lucide-react';
+import { Check, Circle, Loader2, Play, Upload, Settings } from 'lucide-react';
 
 export default function TestbedOrchestrator() {
   const [testbedFile, setTestbedFile] = useState(null);
@@ -14,30 +14,43 @@ export default function TestbedOrchestrator() {
     { id: 4, name: 'FTD Initial setup', completed: false, inProgress: false }
   ]);
 
-  const [apiBaseUrl, setApiBaseUrl] = useState('http://localhost:5000/api');
+  const [apiBaseUrl, setApiBaseUrl] = useState('');
+  const [tempApiUrl, setTempApiUrl] = useState('');
   const [backendConnected, setBackendConnected] = useState(false);
   const [showSettings, setShowSettings] = useState(true);
+  const [isCheckingConnection, setIsCheckingConnection] = useState(false);
 
-  // Check backend connection on mount and when URL changes
   useEffect(() => {
+    if (!apiBaseUrl) return;
+
     const checkBackend = async () => {
+      setIsCheckingConnection(true);
       try {
-        const response = await fetch(`${apiBaseUrl}/health`);
+        const response = await fetch(`${apiBaseUrl}/health`, {
+          method: 'GET',
+          headers: { 'Accept': 'application/json' },
+        });
+        
         if (response.ok) {
           setBackendConnected(true);
           setError('');
+        } else {
+          setBackendConnected(false);
+          setError(`Backend returned status ${response.status}`);
         }
       } catch (err) {
         setBackendConnected(false);
-        setError('Cannot connect to backend. Make sure Flask server is running and IP is correct.');
+        setError('Cannot connect to backend. Check your URL and make sure Flask is running.');
+      } finally {
+        setIsCheckingConnection(false);
       }
     };
+    
     checkBackend();
   }, [apiBaseUrl]);
 
-  // Poll for status updates when orchestrating
   useEffect(() => {
-    if (!isOrchestrating) return;
+    if (!isOrchestrating || !apiBaseUrl) return;
 
     const pollInterval = setInterval(async () => {
       try {
@@ -46,7 +59,6 @@ export default function TestbedOrchestrator() {
 
         const data = await response.json();
 
-        // Update steps based on backend status
         setSteps(prevSteps =>
           prevSteps.map(step => {
             const backendStep = data.steps.find(s => s.id === step.id);
@@ -58,11 +70,9 @@ export default function TestbedOrchestrator() {
           })
         );
 
-        // Check if all steps are complete
         const allComplete = data.steps.every(step => step.completed);
         if (allComplete) {
           setIsOrchestrating(false);
-          clearInterval(pollInterval);
         }
       } catch (err) {
         console.error('Failed to fetch status:', err);
@@ -72,9 +82,23 @@ export default function TestbedOrchestrator() {
     return () => clearInterval(pollInterval);
   }, [isOrchestrating, apiBaseUrl]);
 
+  const handleSaveApiUrl = () => {
+    let url = tempApiUrl.trim();
+    if (url.endsWith('/')) url = url.slice(0, -1);
+    if (!url.endsWith('/api')) url = url + '/api';
+    setApiBaseUrl(url);
+    setShowSettings(false);
+  };
+
   const processFile = async (file) => {
     if (!file.name.endsWith('.yaml') && !file.name.endsWith('.yml')) {
       setError('Please upload a YAML file (.yaml or .yml)');
+      return;
+    }
+
+    if (!apiBaseUrl) {
+      setError('Please configure backend URL first');
+      setShowSettings(true);
       return;
     }
 
@@ -97,8 +121,6 @@ export default function TestbedOrchestrator() {
 
       const data = await response.json();
       setUploadedFilename(data.filename);
-
-      // Reset all steps when loading a new testbed
       setSteps(steps.map(step => ({ ...step, completed: false, inProgress: false })));
     } catch (err) {
       setError(err.message);
@@ -108,16 +130,13 @@ export default function TestbedOrchestrator() {
 
   const handleFileUpload = async (e) => {
     const file = e.target.files[0];
-    if (!file) return;
-    await processFile(file);
+    if (file) await processFile(file);
   };
 
   const handleDragOver = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!isOrchestrating) {
-      setIsDragging(true);
-    }
+    if (!isOrchestrating) setIsDragging(true);
   };
 
   const handleDragLeave = (e) => {
@@ -130,18 +149,20 @@ export default function TestbedOrchestrator() {
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
-
     if (isOrchestrating) return;
-
     const file = e.dataTransfer.files[0];
-    if (file) {
-      await processFile(file);
-    }
+    if (file) await processFile(file);
   };
 
   const handleOrchestrate = async () => {
     if (!uploadedFilename) {
       setError('Please upload a testbed YAML file first');
+      return;
+    }
+
+    if (!apiBaseUrl) {
+      setError('Please configure backend URL first');
+      setShowSettings(true);
       return;
     }
 
@@ -151,21 +172,14 @@ export default function TestbedOrchestrator() {
     try {
       const response = await fetch(`${apiBaseUrl}/orchestrate`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          testbed_file: uploadedFilename
-        }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ testbed_file: uploadedFilename }),
       });
 
       if (!response.ok) {
         const data = await response.json();
         throw new Error(data.error || 'Orchestration failed to start');
       }
-
-      const data = await response.json();
-      console.log('Orchestration started:', data);
     } catch (err) {
       setError(err.message);
       setIsOrchestrating(false);
@@ -206,19 +220,25 @@ export default function TestbedOrchestrator() {
               color: '#667eea',
               cursor: 'pointer',
               fontSize: '14px',
-              textDecoration: 'underline'
+              textDecoration: 'underline',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              margin: '0 auto'
             }}
           >
-            {showSettings ? '✕ Hide' : '⚙️ Configure Backend URL'}
+            <Settings size={16} />
+            {showSettings ? 'Hide Settings' : 'Configure Backend'}
           </button>
         </div>
 
         {showSettings && (
           <div style={{
             background: '#f7fafc',
-            padding: '16px',
+            padding: '20px',
             borderRadius: '8px',
-            marginBottom: '20px'
+            marginBottom: '20px',
+            border: '2px solid #e2e8f0'
           }}>
             <label style={{
               display: 'block',
@@ -227,29 +247,79 @@ export default function TestbedOrchestrator() {
               marginBottom: '8px',
               color: '#4a5568'
             }}>
-              Backend API URL
+              Backend URL (ngrok or local)
             </label>
             <input
               type="text"
-              value={apiBaseUrl}
-              onChange={(e) => setApiBaseUrl(e.target.value)}
-              placeholder="http://192.168.1.100:5000/api"
+              value={tempApiUrl}
+              onChange={(e) => setTempApiUrl(e.target.value)}
+              placeholder="https://xxxx-xx-xx-xx-xx.ngrok-free.app"
               style={{
                 width: '100%',
                 padding: '10px',
                 border: '2px solid #e2e8f0',
                 borderRadius: '6px',
                 fontSize: '14px',
-                fontFamily: 'monospace'
+                fontFamily: 'monospace',
+                marginBottom: '12px'
               }}
             />
             <div style={{
               fontSize: '12px',
               color: '#718096',
-              marginTop: '8px'
+              marginBottom: '12px',
+              lineHeight: '1.5'
             }}>
-              Enter your VM's IP address (e.g., http://192.168.1.100:5000/api)
+              Examples:<br />
+              • https://1234-56-78-90-12.ngrok-free.app<br />
+              • http://localhost:5000<br />
+              • http://192.168.1.100:5000
             </div>
+            <button
+              onClick={handleSaveApiUrl}
+              disabled={!tempApiUrl.trim()}
+              style={{
+                width: '100%',
+                padding: '10px',
+                background: tempApiUrl.trim() ? '#667eea' : '#cbd5e0',
+                color: 'white',
+                border: 'none',
+                borderRadius: '6px',
+                fontSize: '14px',
+                fontWeight: '600',
+                cursor: tempApiUrl.trim() ? 'pointer' : 'not-allowed'
+              }}
+            >
+              Save & Connect
+            </button>
+          </div>
+        )}
+
+        {apiBaseUrl && (
+          <div style={{
+            background: backendConnected ? '#d4edda' : '#fff3cd',
+            color: backendConnected ? '#155724' : '#856404',
+            padding: '12px 16px',
+            borderRadius: '8px',
+            marginBottom: '20px',
+            fontSize: '14px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px'
+          }}>
+            {isCheckingConnection ? (
+              <>
+                <Loader2 size={16} style={{ animation: 'spin 1s linear infinite' }} />
+                Checking connection...
+              </>
+            ) : backendConnected ? (
+              <>
+                <Check size={16} />
+                Connected to: {apiBaseUrl}
+              </>
+            ) : (
+              <>⚠️ Not connected: {apiBaseUrl}</>
+            )}
           </div>
         )}
 
@@ -263,20 +333,6 @@ export default function TestbedOrchestrator() {
             fontSize: '14px'
           }}>
             {error}
-          </div>
-        )}
-
-        {!backendConnected && (
-          <div style={{
-            background: '#fef3c7',
-            color: '#92400e',
-            padding: '12px 16px',
-            borderRadius: '8px',
-            marginBottom: '20px',
-            fontSize: '14px',
-            border: '1px solid #fbbf24'
-          }}>
-            ⚠️ Backend not connected. Please start Flask server: <code>python api_server.py</code>
           </div>
         )}
 
@@ -307,35 +363,27 @@ export default function TestbedOrchestrator() {
               type="file"
               accept=".yaml,.yml"
               onChange={handleFileUpload}
-              disabled={isOrchestrating}
+              disabled={isOrchestrating || !backendConnected}
               style={{ display: 'none' }}
               id="file-upload"
             />
             <label
               htmlFor="file-upload"
               style={{
-                cursor: isOrchestrating ? 'not-allowed' : 'pointer',
+                cursor: (isOrchestrating || !backendConnected) ? 'not-allowed' : 'pointer',
                 display: 'inline-block'
               }}
             >
               <div style={{
                 padding: '12px 24px',
-                background: isOrchestrating ? '#cbd5e0' : '#667eea',
+                background: (isOrchestrating || !backendConnected) ? '#cbd5e0' : '#667eea',
                 color: 'white',
                 borderRadius: '8px',
                 fontSize: '16px',
                 fontWeight: '600',
                 display: 'inline-block',
-                transition: 'background 0.2s',
                 marginBottom: '8px'
-              }}
-              onMouseEnter={(e) => {
-                if (!isOrchestrating) e.target.style.background = '#5568d3';
-              }}
-              onMouseLeave={(e) => {
-                if (!isOrchestrating) e.target.style.background = '#667eea';
-              }}
-              >
+              }}>
                 <Upload size={16} style={{ display: 'inline', marginRight: '8px', verticalAlign: 'middle' }} />
                 Choose YAML File
               </div>
@@ -399,9 +447,7 @@ export default function TestbedOrchestrator() {
                   {step.completed ? (
                     <Check size={20} color="white" />
                   ) : step.inProgress ? (
-                    <Loader2 size={20} color="white" style={{
-                      animation: 'spin 1s linear infinite'
-                    }} />
+                    <Loader2 size={20} color="white" style={{ animation: 'spin 1s linear infinite' }} />
                   ) : (
                     <Circle size={20} color="#a0aec0" />
                   )}
@@ -421,36 +467,26 @@ export default function TestbedOrchestrator() {
 
         <button
           onClick={handleOrchestrate}
-          disabled={!testbedFile || isOrchestrating}
+          disabled={!testbedFile || isOrchestrating || !backendConnected}
           style={{
             width: '100%',
             padding: '16px',
-            background: (!testbedFile || isOrchestrating) ? '#cbd5e0' : '#667eea',
+            background: (!testbedFile || isOrchestrating || !backendConnected) ? '#cbd5e0' : '#667eea',
             color: 'white',
             border: 'none',
             borderRadius: '8px',
             fontSize: '18px',
             fontWeight: '700',
-            cursor: (!testbedFile || isOrchestrating) ? 'not-allowed' : 'pointer',
+            cursor: (!testbedFile || isOrchestrating || !backendConnected) ? 'not-allowed' : 'pointer',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             gap: '10px',
             transition: 'background 0.2s'
           }}
-          onMouseEnter={(e) => {
-            if (testbedFile && !isOrchestrating) {
-              e.target.style.background = '#5568d3';
-            }
-          }}
-          onMouseLeave={(e) => {
-            if (testbedFile && !isOrchestrating) {
-              e.target.style.background = '#667eea';
-            }
-          }}
         >
           <Play size={20} />
-          {isOrchestrating ? 'Orchestrating...' : 'Orchestrate'}
+          {isOrchestrating ? 'Orchestrating...' : 'Start Orchestration'}
         </button>
 
         <style>{`
