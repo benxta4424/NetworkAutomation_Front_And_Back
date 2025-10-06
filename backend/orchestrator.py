@@ -32,52 +32,43 @@ class NetworkOrchestrator:
         """Load the testbed YAML file"""
         try:
             self.test_bed = topology.loader.load(self.test_bed_path)
-            print(f"✓ Testbed loaded successfully from {self.test_bed_path}")
-            print(f"  Devices found: {list(self.test_bed.devices.keys())}")
+            print(f"Testbed loaded successfully from {self.test_bed_path}")
+            print(f"Devices found: {list(self.test_bed.devices.keys())}")
             return True
         except Exception as e:
-            print(f"✗ Testbed load error: {e}")
+            print(e)
             return False
 
     def server_interfaces(self):
-        """Configure server network interfaces"""
         try:
             server = self.test_bed.devices["UbuntuServer"]
             print(f"Configuring server interfaces for {server.name}...")
 
             for interface_name, interface in server.interfaces.items():
-                print(f"  Configuring {interface_name} with IP {interface.ipv4.compressed}")
 
-                # Add IP address to interface
                 result = subprocess.run(
                     ["sudo", "ip", "address", "add", f"{interface.ipv4.compressed}", "dev", interface_name],
                     capture_output=True,
                     text=True
                 )
                 if result.returncode != 0 and "File exists" not in result.stderr:
-                    print(f"  ✗ Failed to add IP to {interface_name}: {result.stderr}")
                     return False
 
-                # Bring interface up
                 result = subprocess.run(
                     ["sudo", "ip", "link", "set", interface_name, "up"],
                     capture_output=True,
                     text=True
                 )
                 if result.returncode != 0:
-                    print(f"  ✗ Failed to bring up {interface_name}: {result.stderr}")
                     return False
 
-            print(f"✓ Server interfaces configured successfully")
+
             return True
         except Exception as e:
-            print(f"✗ Server interface configuration error: {e}")
+            print(e)
             return False
 
     def add_server_routes(self):
-        """Add static routes to the server"""
-        print("Adding server routes...")
-
         for network, gateway in self.server_routes.items():
             print(f"  Adding route {network} via {gateway}")
             result = subprocess.run(
@@ -86,21 +77,19 @@ class NetworkOrchestrator:
                 text=True
             )
             if result.returncode != 0 and "File exists" not in result.stderr:
-                print(f"  ✗ Failed to add route {network}: {result.stderr}")
+                print(f" Failed to add route {network}: {result.stderr}")
                 return False
 
         print(f"✓ Server routes added successfully")
         return True
 
     async def configure_single_router(self, device_name: str):
-        """Configure a single router"""
         try:
             print(f"  Starting configuration for {device_name}...")
             device = self.test_bed.devices[device_name]
             all_interface_commands = []
             rip_networks = set()
 
-            # Generate interface commands
             for interface_name, interface_object in device.interfaces.items():
                 if interface_object.link.name == "management" or interface_object.alias == "initial":
                     continue
@@ -116,7 +105,6 @@ class NetworkOrchestrator:
                 ])
                 rip_networks.add(str(interface_object.ipv4.network.network_address))
 
-            # Generate device commands
             dev_cmds = [
                 cmds.format(
                     hostname=device_name,
@@ -127,7 +115,6 @@ class NetworkOrchestrator:
                 for cmds in device_commands
             ]
 
-            # Generate RIP commands
             all_rip_commands = [
                 "router rip",
                 "version 2",
@@ -137,10 +124,8 @@ class NetworkOrchestrator:
             for rip_network in sorted(rip_networks):
                 all_rip_commands.append(f"network {rip_network}")
 
-            # Combine all commands
             combine_all_commands = all_interface_commands + dev_cmds + all_rip_commands
 
-            # Connect and configure
             host = device.connections.telnet.ip.compressed
             port = device.connections.telnet.port
             conn = TelnetConnection(host, port)
@@ -148,6 +133,7 @@ class NetworkOrchestrator:
             print(f"    Connecting to {device_name} at {host}:{port}...")
             await conn.connect()
             await conn.writeln("\n")
+            await asyncio.sleep(2)
 
             print(f"    Sending configuration commands to {device_name}...")
             await conn.execute_commands(combine_all_commands)
@@ -155,17 +141,18 @@ class NetworkOrchestrator:
 
             with self.lock:
                 self.configured_passed.add(device_name)
-                print(f"  ✓ {device_name} configured successfully")
             return True
 
         except Exception as e:
-            print(f"  ✗ {device_name} configuration failed: {e}")
+            print(e)
+            import traceback
+            traceback.print_exc()
             with self.lock:
                 self.configured_failed.add(device_name)
             return False
 
     async def configure_first_three_routers(self):
-        """Configure all routers in parallel"""
+        
         try:
             router_names = [
                 dev_name for dev_name, dev in self.test_bed.devices.items()
@@ -179,16 +166,15 @@ class NetworkOrchestrator:
             success_count = sum(1 for r in results if r is True)
             failed_count = len(router_names) - success_count
 
-            print(f"✓ Router configuration completed: {success_count} successful, {failed_count} failed")
+            print(f"Router configuration completed: {success_count} successful, {failed_count} failed")
 
             return success_count == len(router_names)
 
         except Exception as e:
-            print(f"✗ Router configuration failed: {e}")
+            print(e)
             return False
 
     async def configure_ftd_initial_setup(self):
-        """Complete FTD initial setup via CLI"""
         try:
             ftd_Dev = None
             for dev_name, dev_object in self.test_bed.devices.items():
@@ -197,7 +183,6 @@ class NetworkOrchestrator:
                     break
 
             if not ftd_Dev:
-                print("✗ FTD device not found")
                 return False
 
             mgmt_interface = None
@@ -207,7 +192,6 @@ class NetworkOrchestrator:
                     break
 
             if not mgmt_interface:
-                print("✗ FTD management interface not found")
                 return False
 
             print(f"Starting FTD initial setup for {ftd_Dev.name}...")
@@ -218,120 +202,95 @@ class NetworkOrchestrator:
 
             print(f"Connecting to FTD at {host}:{port}...")
             await conn.connect()
-            print("Connected to FTD")
 
-            # Initial connection
-            await asyncio.sleep(2)
+
+            await asyncio.sleep(3)
             await conn.writeln("")
-            await asyncio.sleep(2)
+            await asyncio.sleep(3)
 
-            # Read initial output
             output = await conn.readuntil(timeout=10)
-            print(f"Initial FTD output received")
+            print(f"Initial FTD output received ({len(output)} chars)")
 
-            # Handle login if needed
-            if "firepower login:" in output:
+          
+            if "firepower login:" in output.lower():
                 print("Logging into FTD...")
                 await conn.writeln(ftd_Dev.credentials.default.username)
                 await asyncio.sleep(2)
                 await conn.writeln("Admin123")
-                await asyncio.sleep(3)
+                await asyncio.sleep(4)
                 output = await conn.readuntil(timeout=10)
 
-            # Handle EULA
-            if "EULA" in output or "Press <ENTER>" in output:
+            
+            if "eula" in output.lower() or "press <enter>" in output.lower():
                 print("Processing EULA...")
                 await conn.writeln("")
+                await asyncio.sleep(2)
 
-                # Handle --More-- prompts
-                for page in range(20):  # Max 20 pages
-                    await asyncio.sleep(2)
+                for page in range(25):
                     output = await conn.readuntil(timeout=5)
-
-                    if "--More--" in output:
-                        await conn.write(" ")  # Space to continue
+                    
+                    if "--more--" in output.lower():
                         print(f"  EULA page {page + 1}...")
-                    elif "Please enter 'YES' or press <ENTER> to AGREE to the EULA:" in output:
+                        await conn.write(" ")
+                        await asyncio.sleep(1)
+                    elif "press <enter> to agree" in output.lower() or "'yes'" in output.lower():
                         print("Accepting EULA...")
                         await conn.writeln("")
                         await asyncio.sleep(3)
                         break
-                    elif page == 19:
-                        print("  EULA too long, continuing...")
-                        break
 
-            print("✓ EULA accepted")
-
-            # Password setup
             get_password = ftd_Dev.credentials.default.password.plaintext
 
-            # Wait for password prompt
-            output = await conn.read_until_prompt("Enter new password:", timeout=10)
+            await asyncio.sleep(2)
+            output = await conn.readuntil(timeout=10)
 
-            if "Enter new password:" in output:
+            if "enter new password" in output.lower():
                 print("Setting new password...")
                 await conn.writeln(get_password)
                 await asyncio.sleep(3)
 
-                output = await conn.read_until_prompt("Confirm new password:", timeout=10)
+                output = await conn.readuntil(timeout=10)
 
-                if "Confirm new password:" in output:
+                if "confirm new password" in output.lower():
                     print("Confirming password...")
                     await conn.writeln(get_password)
                     await asyncio.sleep(5)
 
             # Network configuration prompts
-            prompts = [
-                ("IPv4?", ""),
-                ("IPv6?", ""),
-                ("Configure IPv4 via DHCP", ""),
-                ("for the management interface", mgmt_interface.ipv4.ip.compressed),
-                ("netmask for the management interface", mgmt_interface.ipv4.netmask.exploded),
-                ("IPv4 default gateway", str(list(mgmt_interface.ipv4.network.hosts())[0])),
+            network_prompts = [
+                ("ipv4", ""),
+                ("ipv6", ""),
+                ("dhcp", ""),
+                ("management interface", mgmt_interface.ipv4.ip.compressed),
+                ("netmask", mgmt_interface.ipv4.netmask.exploded),
+                ("default gateway", str(list(mgmt_interface.ipv4.network.hosts())[0])),
+                ("dns", ""),
+                ("search domain", ""),
+                ("locally", ""),
             ]
 
-            for prompt_text, response in prompts:
+            for prompt_keyword, response in network_prompts:
+                await asyncio.sleep(2)
                 output = await conn.readuntil(timeout=10)
-                print(f"  Prompt: {prompt_text}")
-
-                if prompt_text.lower() in output.lower():
+                
+                if prompt_keyword in output.lower():
                     response_text = response if response else "<ENTER>"
-                    print(f"  Responding with: {response_text}")
-                    await conn.writeln(response if response else "")
+                    print(f"  Prompt contains '{prompt_keyword}' -> Responding: {response_text}")
+                    await conn.writeln(response)
                     await asyncio.sleep(2)
 
-            # DNS and search domains
-            output = await conn.readuntil(timeout=10)
-            if 'DNS' in output or '208.67' in output:
-                print("Skipping DNS configuration...")
-                await conn.writeln('')
-                await asyncio.sleep(5)
-
-            output = await conn.readuntil(timeout=10)
-            if 'search domains' in output.lower():
-                print("Skipping search domains...")
-                await conn.writeln('')
-                await asyncio.sleep(5)
-
-            output = await conn.readuntil(timeout=10)
-            if 'locally' in output.lower():
-                print("Selecting local management...")
-                await conn.writeln('')
-                await asyncio.sleep(5)
-
+            await asyncio.sleep(5)
             await conn.close()
 
-            print(f"✓ FTD initial setup completed successfully")
             return True
 
         except Exception as e:
-            print(f"✗ FTD initial setup error: {e}")
+            print(e)
             import traceback
             traceback.print_exc()
             return False
 
     def wait_for_fdm(self, ip, port=443, timeout=600):
-        """Wait for FDM service to become available"""
         start_time = time.time()
         print(f"Waiting for FDM service at https://{ip}:{port}...")
 
@@ -344,13 +303,12 @@ class NetworkOrchestrator:
                 )
 
                 if response.status_code in [200, 401]:
-                    print("✓ FDM service is ready")
                     return True
-            except Exception as e:
+            except Exception:
                 pass
 
             elapsed = int(time.time() - start_time)
-            if elapsed % 30 == 0:  # Print every 30 seconds
+            if elapsed % 30 == 0:
                 print(f"  Still waiting... {elapsed}/{timeout}s elapsed")
             time.sleep(10)
 
@@ -358,7 +316,7 @@ class NetworkOrchestrator:
         return False
 
     async def configure_fdm_via_api(self):
-        """Configure FTD via FDM API"""
+        # config initial
         try:
             ftd_device = None
             device_name = None
@@ -370,7 +328,6 @@ class NetworkOrchestrator:
                     break
 
             if not ftd_device:
-                print("✗ FTD device not found")
                 return False
 
             mgmt_ip = None
@@ -380,7 +337,6 @@ class NetworkOrchestrator:
                     break
 
             if not mgmt_ip:
-                print("✗ Management IP not found")
                 return False
 
             if not self.wait_for_fdm(mgmt_ip):
@@ -390,9 +346,8 @@ class NetworkOrchestrator:
             connector = SwaggerConnector(ftd_device)
             connector.connect()
 
-            print("Accepting EULA via API...")
             connector.accept_eula()
-            print("✓ EULA accepted via API")
+            print("EULA accepted via API")
 
             get_client = connector.get_swagger_client()
             get_interfaces = get_client.PhysicalInterfaces.getAllPhysicalInterface().result()
@@ -404,7 +359,6 @@ class NetworkOrchestrator:
 
                 for physical_interface in get_interfaces:
                     if intf_name in physical_interface.hardwareName:
-                        print(f"  Configuring {intf_name} with IP {intf_object.ipv4.compressed}")
                         update_body = {
                             "id": physical_interface.id,
                             "type": physical_interface.type,
@@ -428,7 +382,7 @@ class NetworkOrchestrator:
                             body=update_body,
                         ).result()
 
-                        print(f"  ✓ {intf_name} configured successfully")
+                        print(f" {intf_name} configured successfully")
                         break
 
             print("Adding static routes...")
@@ -455,10 +409,9 @@ class NetworkOrchestrator:
                     }
 
                     get_client.StaticRoutes.addStaticRoute(body=route_body).result()
-                    print(f"  ✓ Route {network} via {gateway} added successfully")
 
                 except Exception as e:
-                    print(f"  ✗ Failed to add route {network}: {e}")
+                    print(e)
 
             with self.lock:
                 self.configured_passed.add(device_name)
@@ -467,39 +420,25 @@ class NetworkOrchestrator:
             return True
 
         except Exception as e:
-            print(f"✗ FDM API configuration error: {e}")
+            print(e)
             import traceback
             traceback.print_exc()
             return False
 
     async def full_ftd_config(self):
-        """Complete FTD configuration: CLI setup + API config"""
-        print("\n=== Starting FTD Configuration ===")
+        # config complet ftd
+        print("\n Starting FTD Configuration ")
 
-        # Step 1: Initial CLI setup
         if not await self.configure_ftd_initial_setup():
             print("✗ FTD initial setup failed")
             return False
 
-        print("\n✓ FTD CLI Setup Complete")
+        print("\nFTD CLI Setup Complete")
         print("=== Starting FTD API Configuration ===")
 
-        # Step 2: API configuration
         if not await self.configure_fdm_via_api():
-            print("✗ FTD API configuration failed")
+            print("configuration failed")
             return False
 
-        print("\n=== FTD Configuration Complete ===")
+        print("\n=== configuration complete ===")
         return True
-
-
-# Usage example
-if __name__ == "__main__":
-    orchestrator = NetworkOrchestrator()
-
-    if not orchestrator.load_testbed():
-        print("Failed to load testbed")
-        exit(1)
-
-    print("Starting full FTD configuration!")
-    asyncio.run(orchestrator.full_ftd_config())
